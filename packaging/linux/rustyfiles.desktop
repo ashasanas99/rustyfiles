@@ -7,5 +7,7 @@ Exec=/usr/bin/rustyfiles
 Icon=rustyfiles
 Terminal=false
 Categories=GNOME;GTK;Utility;FileManager;
+MimeType=inode/directory;
 Keywords=file;manager;explorer;files;
 StartupNotify=true
+StartupWMClass=com.rustyfiles.linux

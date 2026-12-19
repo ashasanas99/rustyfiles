@@ -336,15 +336,58 @@ pub(crate) fn split_args(s: &str) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The thumbnail of a file
+// The thumbnail of a file or folder
 // ---------------------------------------------------------------------------------------------------------------------
 
+const FOLDER_COVER_NAMES: &[&str] = &[
+    "poster.jpg", "poster.jpeg", "poster.png", "poster.webp",
+    "folder.jpg", "folder.jpeg", "folder.png", "folder.webp",
+    "cover.jpg", "cover.jpeg", "cover.png", "cover.webp",
+    "thumb.jpg", "thumb.jpeg", "thumb.png", "thumb.webp",
+];
+
+const FOLDER_COVER_STEMS: &[&str] = &["poster", "folder", "cover", "thumb", "backdrop", "fanart"];
+
+/// Finds a cover picture inside a folder (prefers `poster.*` / `folder.*` / `cover.*`, else the first decodable image
+/// among the first 64 entries so large folders stay fast).
+fn folder_cover(dir: &Path) -> Option<PathBuf> {
+    for name in FOLDER_COVER_NAMES {
+        let p = dir.join(name);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let rd = std::fs::read_dir(dir).ok()?;
+    let mut first_image: Option<PathBuf> = None;
+    for entry in rd.take(64).flatten() {
+        let p = entry.path();
+        if !decodable(&p) || !p.is_file() {
+            continue;
+        }
+        if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+            let lower = stem.to_ascii_lowercase();
+            if FOLDER_COVER_STEMS.contains(&lower.as_str()) {
+                return Some(p);
+            }
+        }
+        if first_image.is_none() {
+            first_image = Some(p);
+        }
+    }
+    first_image
+}
+
 /// The file's own picture at about `size` px (the longest side), or `None` when it has none we can make.
+/// For a folder, uses its cover image (`poster.jpg`, `folder.jpg`, `cover.jpg`, or first image inside).
 pub fn thumbnail(path: &Path, size: u32) -> Option<Bgra> {
     thumbnail_in(&cache_root()?, path, size)
 }
 
 fn thumbnail_in(root: &Path, path: &Path, size: u32) -> Option<Bgra> {
+    if path.is_dir() {
+        let cover = folder_cover(path)?;
+        return thumbnail_in(root, &cover, size);
+    }
     let size = size.max(16);
     if let Some(img) = read_cached(root, path, size) {
         return Some(to_bgra(&fit(img, size)));
@@ -412,5 +455,23 @@ mod tests {
     #[test]
     fn exec_lines_split_like_a_shell() {
         assert_eq!(split_args(r#"thumb -s %s "%i" '%o'"#), vec!["thumb", "-s", "%s", "%i", "%o"]);
+    }
+
+    #[test]
+    fn folder_thumbnail_uses_poster_or_first_image() {
+        let d = scratch("folder-cover");
+        let cache = d.join("cache");
+        let empty = d.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(thumbnail_in(&cache, &empty, 128).is_none());
+
+        let show = d.join("show");
+        std::fs::create_dir_all(&show).unwrap();
+        let poster = show.join("poster.png");
+        image::RgbaImage::from_fn(200, 300, |_, _| image::Rgba([10, 20, 30, 255])).save(&poster).unwrap();
+        let t = thumbnail_in(&cache, &show, 128).unwrap();
+        assert_eq!(t.height, 128);
+        assert!(t.width > 0 && t.width <= 128);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

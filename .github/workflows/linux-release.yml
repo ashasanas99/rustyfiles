@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/linux-release.yml'
       - 'crates/**'
+      - 'packaging/linux/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
   workflow_dispatch:
@@ -41,26 +42,67 @@ jobs:
         with:
           shared-key: linux-release-x64
 
-      - name: Build rustyfiles (release)
-        run: cargo build --release --locked -p rf-app --target x86_64-unknown-linux-gnu
+      - name: Test rf-linux
+        run: cargo test --locked -p rf-linux --target x86_64-unknown-linux-gnu
 
-      - name: Package Ubuntu release archive
+      - name: Build rustyfiles (release)
+        run: cargo build --release --locked -p rf-app --bin rustyfiles --bin directlook --target x86_64-unknown-linux-gnu
+
+      - name: Package Ubuntu .deb and .tar.gz
         run: |
+          VER="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          DEBVER="${VER/-/\~}"
+          BIN_DIR="target/x86_64-unknown-linux-gnu/release"
+
+          strip "$BIN_DIR/rustyfiles" || true
+          strip "$BIN_DIR/directlook" || true
+
+          # 1. Build .deb package (with official icon + .desktop + StartupWMClass)
+          STAGE="dist/deb/rustyfiles_${DEBVER}_amd64"
+          mkdir -p "$STAGE/DEBIAN" \
+                   "$STAGE/usr/bin" \
+                   "$STAGE/usr/share/applications" \
+                   "$STAGE/usr/share/icons/hicolor/256x256/apps" \
+                   "$STAGE/usr/share/icons/hicolor/scalable/apps" \
+                   "$STAGE/usr/share/doc/rustyfiles"
+
+          install -m 755 "$BIN_DIR/rustyfiles" "$STAGE/usr/bin/rustyfiles"
+          install -m 755 "$BIN_DIR/directlook" "$STAGE/usr/bin/directlook"
+          install -m 644 packaging/linux/rustyfiles.desktop "$STAGE/usr/share/applications/rustyfiles.desktop"
+          install -m 644 crates/rf-app/assets/rustyfiles.png "$STAGE/usr/share/icons/hicolor/256x256/apps/rustyfiles.png"
+          install -m 644 crates/rf-app/assets/rustyfiles.svg "$STAGE/usr/share/icons/hicolor/scalable/apps/rustyfiles.svg"
+          install -m 644 packaging/linux/copyright "$STAGE/usr/share/doc/rustyfiles/copyright"
+
+          SIZE="$(du -sk "$STAGE/usr" | cut -f1)"
+          sed 's/^          //' > "$STAGE/DEBIAN/control" <<EOF
+          Package: rustyfiles
+          Version: ${DEBVER}
+          Architecture: amd64
+          Maintainer: RustyFiles Linux Build
+          Installed-Size: ${SIZE}
+          Depends: libc6, libgcc-s1, libxcb1, libxau6, libxdmcp6, libxcb-xkb1, libxkbcommon0, libxkbcommon-x11-0, libbsd0, libmd0, libvulkan1, mesa-vulkan-drivers | vulkan-icd, libwayland-client0, libwayland-egl1, libegl1, fontconfig, fonts-dejavu-core | fonts-noto-core | fonts-liberation2 | fonts-liberation
+          Recommends: libglib2.0-bin, xdg-utils, gvfs-backends, ffmpegthumbnailer
+          Section: utils
+          Priority: optional
+          Homepage: https://github.com/gelenmedya/rustyfiles
+          Description: A file manager that never waits on the disk
+            Tabs, dual panes, archives that open like folders and a preview on Space.
+          EOF
+
+          dpkg-deb --root-owner-group --build "$STAGE" "rustyfiles-linux-amd64.deb"
+
+          # 2. Also build portable .tar.gz
           mkdir -p dist/rustyfiles-linux-x86_64
-          cp target/x86_64-unknown-linux-gnu/release/rustyfiles dist/rustyfiles-linux-x86_64/
-          if [ -f target/x86_64-unknown-linux-gnu/release/directlook ]; then
-            cp target/x86_64-unknown-linux-gnu/release/directlook dist/rustyfiles-linux-x86_64/
-          fi
-          cp LICENSE dist/rustyfiles-linux-x86_64/
-          strip dist/rustyfiles-linux-x86_64/rustyfiles || true
-          strip dist/rustyfiles-linux-x86_64/directlook || true
+          cp "$BIN_DIR/rustyfiles" "$BIN_DIR/directlook" LICENSE dist/rustyfiles-linux-x86_64/
           tar -czf rustyfiles-linux-x86_64.tar.gz -C dist rustyfiles-linux-x86_64
-          ls -lh rustyfiles-linux-x86_64.tar.gz
+          ls -lh rustyfiles-linux-amd64.deb rustyfiles-linux-x86_64.tar.gz
 
       - uses: actions/upload-artifact@v4
         with:
           name: rustyfiles-linux-x86_64
-          path: rustyfiles-linux-x86_64.tar.gz
+          path: |
+            rustyfiles-linux-amd64.deb
+            rustyfiles-linux-x86_64.tar.gz
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -70,4 +112,6 @@ jobs:
           name: RustyFiles Linux (Ubuntu x86_64)
           prerelease: true
           make_latest: true
-          files: rustyfiles-linux-x86_64.tar.gz
+          files: |
+            rustyfiles-linux-amd64.deb
+            rustyfiles-linux-x86_64.tar.gz
