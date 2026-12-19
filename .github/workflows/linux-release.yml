@@ -1,0 +1,73 @@
+name: Build RustyFiles for Ubuntu Linux
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/linux-release.yml'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libxcb1-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libfreetype-dev \
+            libfontconfig1-dev \
+            libwayland-dev \
+            libvulkan-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-release-x64
+
+      - name: Build rustyfiles (release)
+        run: cargo build --release --locked -p rf-app --target x86_64-unknown-linux-gnu
+
+      - name: Package Ubuntu release archive
+        run: |
+          mkdir -p dist/rustyfiles-linux-x86_64
+          cp target/x86_64-unknown-linux-gnu/release/rustyfiles dist/rustyfiles-linux-x86_64/
+          if [ -f target/x86_64-unknown-linux-gnu/release/directlook ]; then
+            cp target/x86_64-unknown-linux-gnu/release/directlook dist/rustyfiles-linux-x86_64/
+          fi
+          cp LICENSE dist/rustyfiles-linux-x86_64/
+          strip dist/rustyfiles-linux-x86_64/rustyfiles || true
+          strip dist/rustyfiles-linux-x86_64/directlook || true
+          tar -czf rustyfiles-linux-x86_64.tar.gz -C dist rustyfiles-linux-x86_64
+          ls -lh rustyfiles-linux-x86_64.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustyfiles-linux-x86_64
+          path: rustyfiles-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: linux-latest
+          name: RustyFiles Linux (Ubuntu x86_64)
+          prerelease: true
+          make_latest: true
+          files: rustyfiles-linux-x86_64.tar.gz
